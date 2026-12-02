@@ -5,15 +5,24 @@
 //
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <mach-o/dyld.h>
+#include <mach-o/loader.h>
+#include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
 
 typedef void *(*GetInstanceFn)(void);
-// bool se::ScriptEngine::evalString(const char*, ssize_t, se::Value*, const char*)
-typedef bool (*EvalStringFn)(void *self, const char *script, long len, void *rval, const char *file);
+// Game build nay: evalString(engine, script, len, rval, fileName, fileNameLen, flag)
+typedef bool (*EvalStringFn)(void *self, const char *script, size_t len, void *rval,
+                             const char *fileName, size_t fileNameLen, int flag);
 
 static GetInstanceFn g_getInstance = NULL;
 static EvalStringFn  g_evalString  = NULL;
+
+// Game da bi strip symbol nen dung dia chi co dinh (chua cong slide), lay tu libBlockBlastMimi.dylib
+static const uintptr_t kGetInstanceAddr = 0x100ed3a78;   // se::ScriptEngine::getInstance
+static const uintptr_t kEvalStringAddr  = 0x100ed5f74;   // se::ScriptEngine::evalString
+static const char *kImageName = "fangkuaipintu-mobile";  // ten file thuc thi cua game
 static const char *kGetInstanceSym = "_ZN2se12ScriptEngine11getInstanceEv";
 static const char *kEvalStringSym  = "_ZN2se12ScriptEngine10evalStringEPKclPNS_5ValueES2_";
 
@@ -29,20 +38,40 @@ static long g_value   = 20;
 
 #pragma mark - Engine
 
-static void applySettings(void) {
-    if (!(g_getInstance && g_evalString)) {
-        g_getInstance = (GetInstanceFn)dlsym(RTLD_DEFAULT, kGetInstanceSym);
-        g_evalString  = (EvalStringFn) dlsym(RTLD_DEFAULT, kEvalStringSym);
-        if (!(g_getInstance && g_evalString)) return;
-        NSLog(@"[ComboOnly] symbols OK");
+static BOOL resolveEngine(void) {
+    if (g_getInstance && g_evalString) return YES;
+    uint32_t n = _dyld_image_count();
+    for (uint32_t i = 0; i < n; i++) {
+        const char *name = _dyld_get_image_name(i);
+        if (!name || !strstr(name, kImageName)) continue;
+        const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
+        if (!h || h->filetype != MH_EXECUTE) continue;
+        intptr_t slide = _dyld_get_image_vmaddr_slide(i);
+        g_getInstance = (GetInstanceFn)(kGetInstanceAddr + slide);
+        g_evalString  = (EvalStringFn) (kEvalStringAddr  + slide);
+        NSLog(@"[ComboOnly] image=%s slide=%#lx get=%p eval=%p", name, (long)slide, g_getInstance, g_evalString);
+        return YES;
     }
+    // Du phong: neu game chua bi strip symbol
+    g_getInstance = (GetInstanceFn)dlsym(RTLD_DEFAULT, kGetInstanceSym);
+    g_evalString  = (EvalStringFn) dlsym(RTLD_DEFAULT, kEvalStringSym);
+    if (g_getInstance && g_evalString) NSLog(@"[ComboOnly] dlsym OK");
+    return (g_getInstance && g_evalString);
+}
+
+static void evalJS(void *engine, const char *src, const char *fname) {
+    g_evalString(engine, src, strlen(src), NULL, fname, strlen(fname), 0);
+}
+
+static void applySettings(void) {
+    if (!resolveEngine()) { static int warned; if (!warned++) NSLog(@"[ComboOnly] khong tim thay engine"); return; }
     void *engine = g_getInstance();
     if (!engine) return;
-    g_evalString(engine, g_payload, -1, NULL, "combo_payload.js");   // idempotent
+    evalJS(engine, g_payload, "combo_payload.js");        // idempotent
     char buf[160];
     snprintf(buf, sizeof buf, "if(window.__fc){window.__fc.enabled=%s;window.__fc.value=%ld;}",
              g_enabled ? "true" : "false", g_value);
-    g_evalString(engine, buf, -1, NULL, "combo_set.js");
+    evalJS(engine, buf, "combo_set.js");
 }
 
 #pragma mark - UI
