@@ -10,7 +10,16 @@ jobs:
       - name: Install ldid
         run: brew install ldid
       - name: Build
-        run: make
+        run: |
+          set -ex
+          ls -la
+          xxd -i payload.js > payload_js.h
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun -sdk iphoneos clang -dynamiclib -arch arm64 -miphoneos-version-min=12.0 \
+            -isysroot "$SDK" -O2 -fobjc-arc -Wno-deprecated-declarations \
+            -o ComboOnly.dylib ComboOnly.m -framework Foundation -framework UIKit
+          ldid -S ComboOnly.dylib || codesign -fs - ComboOnly.dylib
+          file ComboOnly.dylib
       - name: Upload dylib
         uses: actions/upload-artifact@v4
         with:
