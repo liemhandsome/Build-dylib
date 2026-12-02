@@ -1,0 +1,164 @@
+//
+//  ComboOnly.dylib - chi co: bat/tat khoa combo + chinh gia tri combo (Block Blast, iOS arm64)
+//  - Nut tron "C" keo tha duoc; cham de mo/dong bang dieu khien
+//  - Cong tac: bat/tat khoa combo | O nhap so: gia tri combo
+//
+#import <UIKit/UIKit.h>
+#include <dlfcn.h>
+#include <string.h>
+#include <stdlib.h>
+
+typedef void *(*GetInstanceFn)(void);
+// bool se::ScriptEngine::evalString(const char*, ssize_t, se::Value*, const char*)
+typedef bool (*EvalStringFn)(void *self, const char *script, long len, void *rval, const char *file);
+
+static GetInstanceFn g_getInstance = NULL;
+static EvalStringFn  g_evalString  = NULL;
+static const char *kGetInstanceSym = "_ZN2se12ScriptEngine11getInstanceEv";
+static const char *kEvalStringSym  = "_ZN2se12ScriptEngine10evalStringEPKclPNS_5ValueES2_";
+
+#include "payload_js.h"      // sinh boi Makefile: payload_js[], payload_js_len
+static char *g_payload = NULL;
+
+static NSString *const kEnabledKey = @"ComboOnly.enabled";
+static NSString *const kValueKey   = @"ComboOnly.value";
+static const long kMaxCombo = 9999999;
+
+static BOOL g_enabled = NO;
+static long g_value   = 20;
+
+#pragma mark - Engine
+
+static void applySettings(void) {
+    if (!(g_getInstance && g_evalString)) {
+        g_getInstance = (GetInstanceFn)dlsym(RTLD_DEFAULT, kGetInstanceSym);
+        g_evalString  = (EvalStringFn) dlsym(RTLD_DEFAULT, kEvalStringSym);
+        if (!(g_getInstance && g_evalString)) return;
+        NSLog(@"[ComboOnly] symbols OK");
+    }
+    void *engine = g_getInstance();
+    if (!engine) return;
+    g_evalString(engine, g_payload, -1, NULL, "combo_payload.js");   // idempotent
+    char buf[160];
+    snprintf(buf, sizeof buf, "if(window.__fc){window.__fc.enabled=%s;window.__fc.value=%ld;}",
+             g_enabled ? "true" : "false", g_value);
+    g_evalString(engine, buf, -1, NULL, "combo_set.js");
+}
+
+#pragma mark - UI
+
+@interface ComboUI : NSObject <UITextFieldDelegate>
+@property (nonatomic, strong) UIView *root, *panel;
+@property (nonatomic, strong) UISwitch *sw;
+@property (nonatomic, strong) UITextField *field;
++ (instancetype)shared;
+- (void)install;
+@end
+
+@implementation ComboUI
+
++ (instancetype)shared {
+    static ComboUI *s; static dispatch_once_t t;
+    dispatch_once(&t, ^{ s = [ComboUI new]; });
+    return s;
+}
+
+- (UIWindow *)keyWindow {
+    UIApplication *app = UIApplication.sharedApplication;
+    for (UIScene *sc in app.connectedScenes) {
+        if ([sc isKindOfClass:UIWindowScene.class] && sc.activationState == UISceneActivationStateForegroundActive)
+            for (UIWindow *w in ((UIWindowScene *)sc).windows) if (w.isKeyWindow) return w;
+    }
+    return app.windows.firstObject;
+}
+
+- (void)install {
+    if (self.root) return;
+    UIWindow *win = [self keyWindow];
+    if (!win) return;
+
+    self.root = [[UIView alloc] initWithFrame:CGRectMake(12, 120, 200, 40)];
+
+    // Nut tron mo/dong
+    UIButton *btn = [UIButton buttonWithType:UIButtonTypeSystem];
+    btn.frame = CGRectMake(0, 0, 40, 40);
+    btn.layer.cornerRadius = 20;
+    btn.backgroundColor = [UIColor colorWithWhite:0 alpha:0.6];
+    [btn setTitle:@"C" forState:UIControlStateNormal];
+    [btn setTitleColor:UIColor.whiteColor forState:UIControlStateNormal];
+    [btn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
+    [btn addGestureRecognizer:[[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(drag:)]];
+    [self.root addSubview:btn];
+
+    // Bang dieu khien
+    self.panel = [[UIView alloc] initWithFrame:CGRectMake(0, 46, 200, 92)];
+    self.panel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.75];
+    self.panel.layer.cornerRadius = 10;
+    self.panel.hidden = YES;
+
+    UILabel *l1 = [[UILabel alloc] initWithFrame:CGRectMake(12, 10, 100, 31)];
+    l1.text = @"Khóa combo"; l1.textColor = UIColor.whiteColor; l1.font = [UIFont systemFontOfSize:14];
+    self.sw = [[UISwitch alloc] initWithFrame:CGRectMake(135, 10, 51, 31)];
+    self.sw.on = g_enabled;
+    [self.sw addTarget:self action:@selector(changed) forControlEvents:UIControlEventValueChanged];
+
+    UILabel *l2 = [[UILabel alloc] initWithFrame:CGRectMake(12, 52, 80, 30)];
+    l2.text = @"Giá trị"; l2.textColor = UIColor.whiteColor; l2.font = [UIFont systemFontOfSize:14];
+    self.field = [[UITextField alloc] initWithFrame:CGRectMake(90, 52, 98, 30)];
+    self.field.borderStyle = UITextBorderStyleRoundedRect;
+    self.field.keyboardType = UIKeyboardTypeNumberPad;
+    self.field.text = [NSString stringWithFormat:@"%ld", g_value];
+    self.field.delegate = self;
+    [self.field addTarget:self action:@selector(changed) forControlEvents:UIControlEventEditingChanged];
+
+    UIToolbar *tb = [[UIToolbar alloc] initWithFrame:CGRectMake(0, 0, 320, 40)];
+    tb.items = @[[[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace target:nil action:nil],
+                 [[UIBarButtonItem alloc] initWithTitle:@"Xong" style:UIBarButtonItemStyleDone target:self.field action:@selector(resignFirstResponder)]];
+    self.field.inputAccessoryView = tb;
+
+    for (UIView *v in @[l1, self.sw, l2, self.field]) [self.panel addSubview:v];
+    [self.root addSubview:self.panel];
+    [win addSubview:self.root];
+}
+
+- (void)togglePanel { self.panel.hidden = !self.panel.hidden; }
+
+- (void)drag:(UIPanGestureRecognizer *)g {
+    UIView *sv = self.root.superview;
+    CGPoint d = [g translationInView:sv];
+    self.root.center = CGPointMake(self.root.center.x + d.x, self.root.center.y + d.y);
+    [g setTranslation:CGPointZero inView:sv];
+}
+
+- (void)changed {
+    g_enabled = self.sw.on;
+    long v = strtol(self.field.text.UTF8String ?: "0", NULL, 10);
+    if (v < 0) v = 0;
+    if (v > kMaxCombo) { v = kMaxCombo; self.field.text = [NSString stringWithFormat:@"%ld", v]; }
+    g_value = v;
+    NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
+    [u setBool:g_enabled forKey:kEnabledKey];
+    [u setInteger:g_value forKey:kValueKey];
+    applySettings();
+}
+@end
+
+#pragma mark - Entry
+
+static void startOnMain(void) {
+    NSUserDefaults *u = NSUserDefaults.standardUserDefaults;
+    g_enabled = [u boolForKey:kEnabledKey];
+    if ([u objectForKey:kValueKey]) g_value = [u integerForKey:kValueKey];
+
+    [NSTimer scheduledTimerWithTimeInterval:1.0 repeats:YES block:^(NSTimer *t) {
+        [[ComboUI shared] install];     // chi tao 1 lan
+        applySettings();                // inject payload + dong bo cong tac/gia tri
+    }];
+}
+
+__attribute__((constructor))
+static void comboonly_init(void) {
+    g_payload = (char *)calloc(payload_js_len + 1, 1);   // them \0 cuoi chuoi
+    memcpy(g_payload, payload_js, payload_js_len);
+    dispatch_async(dispatch_get_main_queue(), ^{ startOnMain(); });
+}
