@@ -121,7 +121,13 @@ static void applySettings(void) {
     [win addSubview:self.root];
 }
 
-- (void)togglePanel { self.panel.hidden = !self.panel.hidden; }
+- (void)togglePanel {
+    self.panel.hidden = !self.panel.hidden;
+    // Khung root phai bao trum ca bang, neu khong cac nut ben trong khong nhan duoc cham
+    CGRect f = self.root.frame;
+    f.size.height = self.panel.hidden ? 40 : (46 + 92);
+    self.root.frame = f;
+}
 
 - (void)drag:(UIPanGestureRecognizer *)g {
     UIView *sv = self.root.superview;
