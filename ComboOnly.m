@@ -36,6 +36,10 @@ static const long kMaxCombo = 9999999;
 
 static CFAbsoluteTime g_start = 0;      // thoi diem nap dylib
 static const double kEngineDelay = 12.0; // doi game khoi dong xong roi moi cham vao engine
+static BOOL g_armed = NO;        // chi cham vao engine sau khi nguoi dung thao tac (giong Mimi)
+static BOOL g_injected = NO;     // payload da duoc nap
+static BOOL g_dirty = YES;       // co thay doi can gui xuong game
+static int  g_tick = 0;
 static BOOL g_badVersion = NO;          // dia chi khong khop phien ban game -> khong goi
 
 static BOOL g_enabled = NO;
@@ -80,14 +84,23 @@ static void evalJS(void *engine, const char *src, const char *fname) {
 static void applySettings(void) {
     if (g_badVersion) return;
     if (CFAbsoluteTimeGetCurrent() - g_start < kEngineDelay) return;   // engine chua san sang
+    if (!g_armed) return;                                              // cho nguoi dung thao tac truoc
     if (!resolveEngine()) { static int warned; if (!warned++) NSLog(@"[ComboOnly] khong tim thay engine"); return; }
     void *engine = g_getInstance();
     if (!engine) return;
-    evalJS(engine, g_payload, "combo_payload.js");        // idempotent
-    char buf[160];
-    snprintf(buf, sizeof buf, "if(window.__fc){window.__fc.enabled=%s;window.__fc.value=%ld;}",
-             g_enabled ? "true" : "false", g_value);
-    evalJS(engine, buf, "combo_set.js");
+    if (!g_injected) {
+        NSLog(@"[ComboOnly] inject payload");
+        evalJS(engine, g_payload, "combo_payload.js");
+        g_injected = YES;
+        g_dirty = YES;
+    }
+    if (g_dirty || (++g_tick % 5 == 0)) {       // gui lai dinh ky 5s/lan, hoac ngay khi co thay doi
+        char buf[160];
+        snprintf(buf, sizeof buf, "if(window.__fc){window.__fc.enabled=%s;window.__fc.value=%ld;}",
+                 g_enabled ? "true" : "false", g_value);
+        evalJS(engine, buf, "combo_set.js");
+        g_dirty = NO;
+    }
 }
 
 #pragma mark - UI
@@ -168,6 +181,7 @@ static void applySettings(void) {
 
 - (void)togglePanel {
     self.panel.hidden = !self.panel.hidden;
+    if (!self.panel.hidden) g_armed = YES;    // nguoi dung mo bang -> game da chay, cho phep inject
     // Khung root phai bao trum ca bang, neu khong cac nut ben trong khong nhan duoc cham
     CGRect f = self.root.frame;
     f.size.height = self.panel.hidden ? 40 : (46 + 92);
@@ -182,6 +196,7 @@ static void applySettings(void) {
 }
 
 - (void)changed {
+    g_armed = YES; g_dirty = YES;
     g_enabled = self.sw.on;
     long v = strtol(self.field.text.UTF8String ?: "0", NULL, 10);
     if (v < 0) v = 0;
