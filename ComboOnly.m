@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <mach-o/getsect.h>
 #include <stdint.h>
 #include <string.h>
 #include <stdlib.h>
@@ -33,6 +34,10 @@ static NSString *const kEnabledKey = @"ComboOnly.enabled";
 static NSString *const kValueKey   = @"ComboOnly.value";
 static const long kMaxCombo = 9999999;
 
+static CFAbsoluteTime g_start = 0;      // thoi diem nap dylib
+static const double kEngineDelay = 12.0; // doi game khoi dong xong roi moi cham vao engine
+static BOOL g_badVersion = NO;          // dia chi khong khop phien ban game -> khong goi
+
 static BOOL g_enabled = NO;
 static long g_value   = 20;
 
@@ -47,8 +52,17 @@ static BOOL resolveEngine(void) {
         const struct mach_header_64 *h = (const struct mach_header_64 *)_dyld_get_image_header(i);
         if (!h || h->filetype != MH_EXECUTE) continue;
         intptr_t slide = _dyld_get_image_vmaddr_slide(i);
-        g_getInstance = (GetInstanceFn)(kGetInstanceAddr + slide);
-        g_evalString  = (EvalStringFn) (kEvalStringAddr  + slide);
+        uintptr_t a1 = kGetInstanceAddr + slide, a2 = kEvalStringAddr + slide;
+        unsigned long tsz = 0;
+        uintptr_t tb = (uintptr_t)getsegmentdata(h, "__TEXT", &tsz);
+        if (!tb || a1 < tb || a1 >= tb + tsz || a2 < tb || a2 >= tb + tsz) {
+            NSLog(@"[ComboOnly] dia chi nam ngoai __TEXT (slide=%#lx text=%#lx size=%#lx) -> sai phien ban game, khong goi engine",
+                  (long)slide, (long)tb, (long)tsz);
+            g_badVersion = YES;
+            return NO;
+        }
+        g_getInstance = (GetInstanceFn)a1;
+        g_evalString  = (EvalStringFn)a2;
         NSLog(@"[ComboOnly] image=%s slide=%#lx get=%p eval=%p", name, (long)slide, g_getInstance, g_evalString);
         return YES;
     }
@@ -64,6 +78,8 @@ static void evalJS(void *engine, const char *src, const char *fname) {
 }
 
 static void applySettings(void) {
+    if (g_badVersion) return;
+    if (CFAbsoluteTimeGetCurrent() - g_start < kEngineDelay) return;   // engine chua san sang
     if (!resolveEngine()) { static int warned; if (!warned++) NSLog(@"[ComboOnly] khong tim thay engine"); return; }
     void *engine = g_getInstance();
     if (!engine) return;
@@ -193,6 +209,7 @@ static void startOnMain(void) {
 
 __attribute__((constructor))
 static void comboonly_init(void) {
+    g_start = CFAbsoluteTimeGetCurrent();
     g_payload = (char *)calloc(payload_js_len + 1, 1);   // them \0 cuoi chuoi
     memcpy(g_payload, payload_js, payload_js_len);
     dispatch_async(dispatch_get_main_queue(), ^{ startOnMain(); });
